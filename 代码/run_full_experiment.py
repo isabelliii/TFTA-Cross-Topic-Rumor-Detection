@@ -8,7 +8,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, f1_score
 from analyze_cascade import get_metadata
 from stage1_dgi import extract_15_features
-from stage2_tfta import TimeAwareGATv2, compute_loss, build_tau_full
+from stage2_tfta import TimeAwareGATv2, compute_loss, build_tau_full, pre_tune_features, w_t, w_global
 
 def run_5_times():
     with open('graphs_data-summary.pkl', 'rb') as f:
@@ -29,7 +29,11 @@ def run_5_times():
             x = torch.tensor(X_np, dtype=torch.float)
             meta = get_metadata(g)
             tau_full = build_tau_full(meta)
-            d = Data(x=x, edge_index=edge, y=torch.tensor([ver]),
+
+            # ★★★ 关键：预计算调整后的特征（只做一次）
+            x_prime = pre_tune_features(x, edge, tau_full, w_t, w_global, beta=0.5)
+
+            d = Data(x=x_prime, edge_index=edge, y=torch.tensor([ver]),
                      topic_labels=torch.tensor([top]), tau=tau_full)
             data_list.append(d)
 
@@ -39,7 +43,7 @@ def run_5_times():
         test_l = DataLoader(test, batch_size=32, shuffle=False)
 
         model = TimeAwareGATv2().cuda()
-        opt = torch.optim.Adam(model.parameters(), lr=0.003, weight_decay=1e-5)
+        opt = torch.optim.Adam(model.parameters(), lr=0.001, weight_decay=1e-5)
 
         for epoch in range(50):
             model.train()

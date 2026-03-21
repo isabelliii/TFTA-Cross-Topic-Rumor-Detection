@@ -15,18 +15,30 @@ class DGI(nn.Module):
     def __init__(self):
         super().__init__()
         self.conv = GCNConv(15, 64)
-        self.readout = nn.Linear(64, 64)
+        self.discriminator = nn.Bilinear(64, 64, 1)
 
     def forward(self, x, edge_index):
-        return self.readout(torch.relu(self.conv(x, edge_index)))
+        h = torch.relu(self.conv(x, edge_index))   # H
+        return h
 
-    def loss(self, pos_out, neg_out, E):
-        dgi = -torch.mean(torch.log(torch.sigmoid(pos_out) + 1e-8)) - \
-              torch.mean(torch.log(1 - torch.sigmoid(neg_out) + 1e-8))
+    def loss(self, h_pos, h_neg, E):
+        s = h_pos.mean(dim=0, keepdim=True).expand_as(h_pos)
+
+        # 标准 DGI 判别器分数
+        pos_score = torch.sigmoid(self.discriminator(h_pos, s)).squeeze(-1)
+        neg_score = torch.sigmoid(self.discriminator(h_neg, s)).squeeze(-1)
+
+        # 对比损失
+        dgi = -torch.mean(torch.log(pos_score + 1e-8)) - \
+              torch.mean(torch.log(1 - neg_score + 1e-8))
+
+        # 正则项
         sparsity = 0.1 * torch.mean(torch.abs(E))
         ortho = 0.4 * torch.sum(torch.matmul(E.T, E) ** 2)
-        reg = 0.2 * torch.sum(torch.pow(E, 2))
+        reg = 0.2 * torch.sum(torch.pow(h_pos, 2))
+
         return dgi + sparsity + ortho + reg
+
 
 def extract_15_features(graph):
     meta = get_metadata(graph)
@@ -64,6 +76,7 @@ def extract_15_features(graph):
 
     return MinMaxScaler().fit_transform(feats)
 
+
 if __name__ == "__main__":
     with open('graphs_data-summary.pkl', 'rb') as f:
         graphs = pickle.load(f)
@@ -86,18 +99,19 @@ if __name__ == "__main__":
             model.train()
             opt.zero_grad()
 
-            pos_out = model(data.x, data.edge_index)
+            # 正样本嵌入
+            h_pos = model(data.x, data.edge_index)
+            # 负采样边
             neg_edge = negative_sampling(edge_index, num_nodes=data.num_nodes, num_neg_samples=data.num_edges)
-            neg_out = model(data.x, neg_edge)
+            h_neg = model(data.x, neg_edge)
 
-            # 计算 E
+            # 计算 E（论文式 MinMax + Eq.10）
             Xn = torch.tensor(X_np, dtype=torch.float).to(device)
             Xn = (Xn - Xn.min(0)[0]) / (Xn.max(0)[0] - Xn.min(0)[0] + 1e-8)
-            H = model(data.x, data.edge_index).detach()
-            Hn = H / (H.norm(dim=1, keepdim=True) + 1e-8)
+            Hn = h_pos / (h_pos.norm(dim=1, keepdim=True) + 1e-8)
             E = (Xn.T @ Hn)
 
-            loss = model.loss(pos_out.mean(dim=1), neg_out.mean(dim=1), E)
+            loss = model.loss(h_pos, h_neg, E)
             loss.backward()
             opt.step()
 
@@ -106,9 +120,9 @@ if __name__ == "__main__":
 
         # 保存最终 E
         with torch.no_grad():
-            H = model(data.x, data.edge_index)
+            h_pos = model(data.x, data.edge_index)
             Xn = (Xn - Xn.min(0)[0]) / (Xn.max(0)[0] - Xn.min(0)[0] + 1e-8)
-            Hn = H / (H.norm(dim=1, keepdim=True) + 1e-8)
+            Hn = h_pos / (h_pos.norm(dim=1, keepdim=True) + 1e-8)
             E_final = (Xn.T @ Hn).cpu().numpy()
         matrices.append(E_final)
 
